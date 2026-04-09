@@ -13,10 +13,15 @@ load_dotenv()
 
 # --- Shared components ---
 
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
+
 llm = ChatGroq(
     model="llama-3.1-8b-instant",
-    api_key=os.getenv("GROQ_API_KEY"),
+    api_key=GROQ_API_KEY,
 )
+
+os.environ.setdefault("TAVILY_API_KEY", TAVILY_API_KEY)
 
 tavily_search = TavilySearchResults(
     max_results=3,

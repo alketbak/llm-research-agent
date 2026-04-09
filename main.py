@@ -5,13 +5,20 @@ from fastapi import FastAPI, HTTPException
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
 
-from agent import chat_agent, research_agent
+from agent import GROQ_API_KEY, TAVILY_API_KEY, chat_agent, research_agent
 
 app = FastAPI(
     title="LLM Research Agent",
-    description="Research agent powered by LangGraph, Gemini, and Tavily",
+    description="Research agent powered by LangGraph, Groq, and Tavily",
     version="1.0.0",
 )
+
+
+def _check_keys():
+    if not GROQ_API_KEY:
+        raise HTTPException(status_code=503, detail="GROQ_API_KEY not configured")
+    if not TAVILY_API_KEY:
+        raise HTTPException(status_code=503, detail="TAVILY_API_KEY not configured")
 
 
 # --- Request / Response models ---
@@ -45,6 +52,7 @@ async def health():
 
 @app.post("/research", response_model=ResearchResponse)
 async def research(request: ResearchRequest):
+    _check_keys()
     if not request.topic.strip():
         raise HTTPException(status_code=400, detail="Topic cannot be empty")
 
@@ -65,6 +73,7 @@ async def research(request: ResearchRequest):
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest):
+    _check_keys()
     if not request.message.strip():
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
