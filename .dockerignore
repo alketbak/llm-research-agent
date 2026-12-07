@@ -1,0 +1,15 @@
+# The Dockerfile uses COPY . ., so everything not listed here goes into the
+# image. Keep secrets, local environments, caches and dev-only files out.
+.env
+.env.*
+.git/
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.cache/
+.DS_Store
+.claude/
+tests/
+requirements-dev.txt

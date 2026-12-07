@@ -9,3 +9,6 @@ python-dotenv==1.2.4
 httpx==0.29.0
 sentence-transformers==6.3.0
 scikit-learn==1.9.1
+# Not imported directly (sentence-transformers needs it). Pinned to match the
+# CPU-only build the Dockerfile installs first.
+torch==2.15.0
