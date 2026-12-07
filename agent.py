@@ -1,3 +1,4 @@
+import logging
 import os
 from typing import TypedDict
 
@@ -10,6 +11,8 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 load_dotenv()
+
+logger = logging.getLogger(__name__)
 
 # --- Shared components ---
 
@@ -67,14 +70,24 @@ def search_web(state: ResearchState) -> dict:
                 if url and url not in seen_urls:
                     seen_urls.add(url)
                     all_results.append(r)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Tavily search failed for query %r: %s", query, exc)
             continue
+
+    if not all_results:
+        logger.error("No search results for topic %r", state["topic"])
 
     return {"search_results": all_results}
 
 
 def synthesize_report(state: ResearchState) -> dict:
     """Synthesize search results into a structured markdown report."""
+    if not state["search_results"]:
+        return {
+            "report": "No sources could be retrieved for this topic. Please try again.",
+            "sources": [],
+        }
+
     context = "\n\n".join(
         f"Source: {r.get('url', 'N/A')}\nContent: {r.get('content', '')}"
         for r in state["search_results"]
