@@ -6,3 +6,6 @@ fastapi==0.165.2
 pydantic==2.14.4
 uvicorn==0.55.0
 python-dotenv==1.2.4
+httpx==0.29.0
+sentence-transformers==6.3.0
+scikit-learn==1.9.1

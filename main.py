@@ -6,6 +6,7 @@ from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
 
 from agent import GROQ_API_KEY, TAVILY_API_KEY, chat_agent, research_agent
+from reference_finder import find_references
 
 app = FastAPI(
     title="LLM Research Agent",
@@ -41,6 +42,26 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     response: str
     session_id: str
+
+
+class FindReferencesRequest(BaseModel):
+    claim: str
+    num_results: int = 5
+
+
+class PaperResult(BaseModel):
+    title: str
+    authors: List[str]
+    year: Optional[int]
+    abstract_snippet: str
+    citation_count: int
+    doi_url: str
+    relevance_score: float
+
+
+class FindReferencesResponse(BaseModel):
+    claim: str
+    results: List[PaperResult]
 
 
 # --- Endpoints ---
@@ -91,3 +112,20 @@ async def chat(request: ChatRequest):
         response=ai_message.content,
         session_id=session_id,
     )
+
+
+@app.post("/find-references", response_model=FindReferencesResponse)
+async def find_references_endpoint(request: FindReferencesRequest):
+    if not GROQ_API_KEY:
+        raise HTTPException(status_code=503, detail="GROQ_API_KEY not configured")
+    if not request.claim.strip():
+        raise HTTPException(status_code=400, detail="Claim cannot be empty")
+    if not 1 <= request.num_results <= 20:
+        raise HTTPException(status_code=400, detail="num_results must be between 1 and 20")
+
+    results = find_references(request.claim, request.num_results)
+
+    if not results:
+        raise HTTPException(status_code=404, detail="No verified references found for this claim")
+
+    return FindReferencesResponse(claim=request.claim, results=results)
