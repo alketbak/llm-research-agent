@@ -1,11 +1,30 @@
+import logging
+from functools import lru_cache
+
 import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
-from sentence_transformers import SentenceTransformer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from agent import llm
 
-_model = SentenceTransformer("all-MiniLM-L6-v2")
+logger = logging.getLogger(__name__)
+
+# The Dockerfile downloads this model into the image; keep the two in sync.
+EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+
+
+@lru_cache(maxsize=1)
+def _get_model():
+    """Load the embedding model on first use instead of at import.
+
+    Importing sentence-transformers pulls in PyTorch, and creating the model
+    can download it, so doing this at import slowed every app start and made
+    the tests depend on the network.
+    """
+    from sentence_transformers import SentenceTransformer
+
+    return SentenceTransformer(EMBEDDING_MODEL)
+
 
 SEMANTIC_SCHOLAR_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 FIELDS = "title,authors,year,abstract,externalIds,citationCount"
@@ -32,7 +51,9 @@ def _search_semantic_scholar(query: str, limit: int = 20) -> list[dict]:
         )
         resp.raise_for_status()
         return resp.json().get("data", [])
-    except Exception:
+    except Exception as exc:
+        # Includes rate limiting (HTTP 429), which is common without an API key.
+        logger.warning("Semantic Scholar search failed for %r: %s", query, exc)
         return []
 
 
@@ -61,9 +82,10 @@ def find_references(claim: str, num_results: int = 5) -> list[dict]:
     if not candidates:
         return []
 
-    claim_vec = _model.encode([claim])
+    model = _get_model()
+    claim_vec = model.encode([claim])
     abstracts = [p["abstract"] for p in candidates]
-    paper_vecs = _model.encode(abstracts)
+    paper_vecs = model.encode(abstracts)
     scores = cosine_similarity(claim_vec, paper_vecs)[0]
 
     ranked = sorted(zip(scores, candidates), key=lambda x: x[0], reverse=True)

@@ -114,8 +114,11 @@ async def chat(request: ChatRequest):
     )
 
 
+# A plain def, not async: find_references makes blocking LLM, HTTP and
+# embedding calls, and FastAPI runs sync endpoints in a worker thread so
+# they don't stall other requests while it works.
 @app.post("/find-references", response_model=FindReferencesResponse)
-async def find_references_endpoint(request: FindReferencesRequest):
+def find_references_endpoint(request: FindReferencesRequest):
     if not GROQ_API_KEY:
         raise HTTPException(status_code=503, detail="GROQ_API_KEY not configured")
     if not request.claim.strip():
