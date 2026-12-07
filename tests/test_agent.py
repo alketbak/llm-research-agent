@@ -1,5 +1,11 @@
+import json
 import logging
+import os
+import subprocess
+import sys
+import textwrap
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -11,6 +17,8 @@ from langgraph.checkpoint.memory import MemorySaver
 
 import agent
 import main
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class FakeLLM:
@@ -283,6 +291,54 @@ def test_endpoints_return_503_without_groq_key(client, monkeypatch, path, payloa
     response = client.post(path, json=payload)
 
     assert response.status_code == 503
+
+
+@pytest.mark.parametrize("how", ["unset", "empty"])
+@pytest.mark.parametrize("missing_key", ["GROQ_API_KEY", "TAVILY_API_KEY"])
+def test_app_starts_and_returns_503_when_a_key_is_missing(missing_key, how):
+    # Runs in a fresh interpreter because agent reads the keys at import time.
+    # "unset" is what a missing Hugging Face secret looks like; the old code
+    # crashed on startup in that case. PYTHON_DOTENV_DISABLED keeps a local
+    # .env from filling the key back in.
+    env = {
+        **os.environ,
+        "GROQ_API_KEY": "test-groq-key",
+        "TAVILY_API_KEY": "test-tavily-key",
+        "PYTHON_DOTENV_DISABLED": "1",
+    }
+    if how == "unset":
+        del env[missing_key]
+    else:
+        env[missing_key] = ""
+    script = textwrap.dedent("""
+        import json
+        from fastapi.testclient import TestClient
+        import main
+
+        client = TestClient(main.app)
+        health = client.get("/health")
+        research = client.post("/research", json={"topic": "x"})
+        chat = client.post("/chat", json={"message": "x"})
+        print(json.dumps({
+            "health": health.status_code,
+            "research": [research.status_code, research.json()["detail"]],
+            "chat": [chat.status_code, chat.json()["detail"]],
+        }))
+    """)
+
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    expected = [503, f"{missing_key} not configured"]
+    assert out == {"health": 200, "research": expected, "chat": expected}
 
 
 def test_research_returns_pipeline_result(client, monkeypatch):

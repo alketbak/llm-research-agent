@@ -43,7 +43,7 @@ The chat agent is a LangGraph graph in which the LLM can call Tavily search (up 
 | `/chat` | POST | `{"message": "...", "session_id": "..."}` (`session_id` optional) | `{"response", "session_id"}` |
 | `/health` | GET | none | `{"status": "healthy"}` |
 
-`/research` returns 400 for an empty topic, and `/chat` returns 400 for an empty message.
+`/research` returns 400 for an empty topic, and `/chat` returns 400 for an empty message. Both return 503 if `GROQ_API_KEY` or `TAVILY_API_KEY` is not set.
 
 Example (use `http://localhost:8000` instead when running locally):
 
@@ -68,7 +68,7 @@ echo "TAVILY_API_KEY=your-key-here" >> .env
 uvicorn main:app --reload
 ```
 
-Both keys must be set before the app starts. The Groq and Tavily clients are created at startup, so the app fails to start if either key is missing, and a key added later only takes effect after a restart. The interactive docs are then at http://localhost:8000/docs.
+Both keys must be set before the app starts, because they are read once at startup. If one is missing, the app still starts, but `/research` and `/chat` return 503 until you set it and restart the server. The interactive docs are then at http://localhost:8000/docs.
 
 ## Tests
 

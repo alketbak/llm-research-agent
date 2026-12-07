@@ -19,17 +19,22 @@ logger = logging.getLogger(__name__)
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
 
+# Both clients refuse to be created without a key, which used to stop the app
+# from starting at all. With a key missing they get this placeholder instead,
+# so the app starts and main.py answers 503 before either client is used.
+# Neither client makes a network call when it is created.
+_MISSING_KEY_PLACEHOLDER = "missing-api-key"
+
 llm = ChatGroq(
     model="llama-3.1-8b-instant",
-    api_key=GROQ_API_KEY,
+    api_key=GROQ_API_KEY or _MISSING_KEY_PLACEHOLDER,
 )
-
-os.environ.setdefault("TAVILY_API_KEY", TAVILY_API_KEY)
 
 # include_answer stays off: unlike the old TavilySearchResults, TavilySearch
 # passes Tavily's generated answer through to the chat LLM, which would add
 # tokens (Groq free tier: 6000 TPM) and an unsourced summary.
 tavily_search = TavilySearch(
+    tavily_api_key=TAVILY_API_KEY or _MISSING_KEY_PLACEHOLDER,
     max_results=3,
     include_raw_content=False,
     include_answer=False,
