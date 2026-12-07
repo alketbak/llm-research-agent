@@ -3,9 +3,9 @@ import os
 from typing import TypedDict
 
 from dotenv import load_dotenv
-from langchain_community.tools.tavily_search import TavilySearchResults
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
+from langchain_tavily import TavilySearch
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
@@ -26,10 +26,13 @@ llm = ChatGroq(
 
 os.environ.setdefault("TAVILY_API_KEY", TAVILY_API_KEY)
 
-tavily_search = TavilySearchResults(
+# include_answer stays off: unlike the old TavilySearchResults, TavilySearch
+# passes Tavily's generated answer through to the chat LLM, which would add
+# tokens (Groq free tier: 6000 TPM) and an unsourced summary.
+tavily_search = TavilySearch(
     max_results=3,
     include_raw_content=False,
-    include_answer=True,
+    include_answer=False,
 )
 
 
@@ -64,15 +67,30 @@ def search_web(state: ResearchState) -> dict:
 
     for query in state["search_queries"]:
         try:
-            results = tavily_search.invoke(query)
-            for r in results:
-                url = r.get("url")
-                if url and url not in seen_urls:
-                    seen_urls.add(url)
-                    all_results.append(r)
+            response = tavily_search.invoke(query)
         except Exception as exc:
             logger.warning("Tavily search failed for query %r: %s", query, exc)
             continue
+
+        # TavilySearch reports problems in its return value instead of raising:
+        # a message string when there are no results (handle_tool_error=True),
+        # and {"error": exc} on API errors.
+        if not isinstance(response, dict):
+            logger.warning(
+                "Tavily search returned no results for query %r: %s", query, response
+            )
+            continue
+        if "error" in response:
+            logger.warning(
+                "Tavily search failed for query %r: %s", query, response["error"]
+            )
+            continue
+
+        for r in response.get("results", []):
+            url = r.get("url")
+            if url and url not in seen_urls:
+                seen_urls.add(url)
+                all_results.append(r)
 
     if not all_results:
         logger.error("No search results for topic %r", state["topic"])
@@ -136,7 +154,7 @@ def build_research_graph():
 
 CHAT_SYSTEM_PROMPT = (
     "You are a helpful research assistant. You can search the web for current "
-    "information using the tavily_search_results tool. When answering questions:\n"
+    "information using the tavily_search tool. When answering questions:\n"
     "- Search for information when you need current or specific data\n"
     "- Cite your sources when providing factual information\n"
     "- Be thorough but concise in your responses\n"

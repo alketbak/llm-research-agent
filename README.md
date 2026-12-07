@@ -43,7 +43,7 @@ The chat agent is a LangGraph graph in which the LLM can call Tavily search (up 
 | `/chat` | POST | `{"message": "...", "session_id": "..."}` (`session_id` optional) | `{"response", "session_id"}` |
 | `/health` | GET | none | `{"status": "healthy"}` |
 
-`/research` returns 400 for an empty topic, and `/chat` returns 400 for an empty message. Both return 503 if `GROQ_API_KEY` or `TAVILY_API_KEY` is not set.
+`/research` returns 400 for an empty topic, and `/chat` returns 400 for an empty message.
 
 Example (use `http://localhost:8000` instead when running locally):
 
@@ -55,7 +55,7 @@ curl -X POST https://alketbak-llm-research-agent.hf.space/research \
 
 ## Local setup
 
-Tested with Python 3.11, the version the Docker image uses. You need API keys for [Groq](https://console.groq.com/keys) and [Tavily](https://tavily.com).
+Requires Python 3.11 or newer (the Docker image uses 3.11). `requirements.txt` pins exact versions of the direct dependencies. You need API keys for [Groq](https://console.groq.com/keys) and [Tavily](https://tavily.com).
 
 ```bash
 git clone https://github.com/alketbak/llm-research-agent.git
@@ -68,7 +68,7 @@ echo "TAVILY_API_KEY=your-key-here" >> .env
 uvicorn main:app --reload
 ```
 
-Both keys must be set before the app starts. They are read once at startup, so if you add them later, restart the server. The interactive docs are then at http://localhost:8000/docs.
+Both keys must be set before the app starts. The Groq and Tavily clients are created at startup, so the app fails to start if either key is missing, and a key added later only takes effect after a restart. The interactive docs are then at http://localhost:8000/docs.
 
 ## Tests
 
@@ -90,7 +90,7 @@ The tests mock the LLM and Tavily, so they make no network calls and need no API
 
 - **LangGraph**: the research pipeline and the chat agent graph
 - **Groq**: LLM inference with Llama 3.1 8B (`llama-3.1-8b-instant`)
-- **Tavily**: web search API
+- **Tavily**: web search API, called through the `langchain-tavily` integration
 - **FastAPI**: the HTTP API
 - **Docker**: container image for the Hugging Face Space (port 7860)
 - **pytest**: tests

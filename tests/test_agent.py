@@ -5,7 +5,8 @@ from unittest.mock import MagicMock, call
 
 import pytest
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_tavily import TavilySearch
 from langgraph.checkpoint.memory import MemorySaver
 
 import agent
@@ -24,8 +25,28 @@ class FakeLLM:
         return SimpleNamespace(content=self.reply)
 
 
+class ToolCallingFakeLLM:
+    """Stands in for agent.llm in the chat graph: returns scripted messages."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def bind_tools(self, tools):
+        return self
+
+    def invoke(self, messages):
+        self.calls.append(messages)
+        return self.responses.pop(0)
+
+
 def result(url, content="snippet"):
     return {"url": url, "content": content}
+
+
+def tavily_response(*results):
+    """The dict shape TavilySearch.invoke returns on success."""
+    return {"query": "q", "results": list(results)}
 
 
 @pytest.fixture
@@ -40,6 +61,28 @@ def fake_search(monkeypatch):
     search = MagicMock()
     monkeypatch.setattr(agent, "tavily_search", search)
     return search
+
+
+@pytest.fixture
+def tavily_api(monkeypatch):
+    """Keep the real TavilySearch tool and replace only its HTTP call.
+
+    Map each query to a response dict, or to an exception to raise.
+    """
+    calls = []
+    responses = {}
+
+    def raw_results(self, query, **kwargs):
+        calls.append(query)
+        outcome = responses[query]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(
+        type(agent.tavily_search.api_wrapper), "raw_results", raw_results
+    )
+    return SimpleNamespace(calls=calls, responses=responses)
 
 
 @pytest.fixture
@@ -62,8 +105,10 @@ def test_generate_queries_parses_strips_and_caps_at_three(fake_llm):
 
 def test_search_web_deduplicates_by_url_across_queries(fake_search):
     fake_search.invoke.side_effect = [
-        [result("https://a.example"), result("https://b.example")],
-        [result("https://b.example", "duplicate"), result("https://c.example")],
+        tavily_response(result("https://a.example"), result("https://b.example")),
+        tavily_response(
+            result("https://b.example", "duplicate"), result("https://c.example")
+        ),
     ]
 
     out = agent.search_web({"topic": "t", "search_queries": ["q1", "q2"]})
@@ -75,7 +120,7 @@ def test_search_web_deduplicates_by_url_across_queries(fake_search):
 
 
 def test_search_web_calls_tavily_once_per_query_in_order(fake_search):
-    fake_search.invoke.return_value = []
+    fake_search.invoke.return_value = tavily_response()
 
     agent.search_web({"topic": "t", "search_queries": ["q1", "q2", "q3"]})
 
@@ -86,7 +131,7 @@ def test_search_web_survives_failing_query_and_logs_it(fake_search, caplog):
     def invoke(query):
         if query == "bad query":
             raise RuntimeError("tavily timeout")
-        return [result(f"https://{query}.example")]
+        return tavily_response(result(f"https://{query}.example"))
 
     fake_search.invoke.side_effect = invoke
     caplog.set_level(logging.WARNING, logger="agent")
@@ -105,6 +150,51 @@ def test_search_web_survives_failing_query_and_logs_it(fake_search, caplog):
     assert len(failures) == 1
     assert "bad query" in failures[0].getMessage()
     assert "tavily timeout" in failures[0].getMessage()
+
+
+def test_search_web_treats_error_response_as_failed_query(fake_search, caplog):
+    # TavilySearch returns {"error": exc} instead of raising on API errors.
+    fake_search.invoke.side_effect = [
+        {"error": ConnectionError("network down")},
+        tavily_response(result("https://ok.example")),
+    ]
+    caplog.set_level(logging.WARNING, logger="agent")
+
+    out = agent.search_web({"topic": "t", "search_queries": ["broken", "fine"]})
+
+    assert [r["url"] for r in out["search_results"]] == ["https://ok.example"]
+    warnings = [
+        r.getMessage() for r in caplog.records
+        if r.name == "agent" and r.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert "broken" in warnings[0]
+    assert "network down" in warnings[0]
+
+
+def test_search_web_with_real_tavily_tool(tavily_api, caplog):
+    tavily_api.responses.update({
+        "hits": tavily_response(result("https://a.example", "A")),
+        "no hits": {"query": "no hits", "results": []},
+        "api down": ConnectionError("network down"),
+    })
+    caplog.set_level(logging.WARNING, logger="agent")
+
+    out = agent.search_web(
+        {"topic": "t", "search_queries": ["hits", "no hits", "api down"]}
+    )
+
+    assert [r["url"] for r in out["search_results"]] == ["https://a.example"]
+    assert tavily_api.calls == ["hits", "no hits", "api down"]
+    warnings = [
+        r.getMessage() for r in caplog.records
+        if r.name == "agent" and r.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 2
+    # Zero results: TavilySearch returns a message string, not a dict.
+    assert "No search results found for 'no hits'" in warnings[0]
+    # API error: TavilySearch returns {"error": exc}.
+    assert "network down" in warnings[1]
 
 
 def test_search_web_logs_error_and_returns_empty_when_all_queries_fail(
@@ -234,6 +324,52 @@ def test_chat_creates_session_id_when_missing(client, monkeypatch):
     assert body["response"] == "Mocked answer"
     uuid.UUID(body["session_id"])  # raises if not a valid UUID
     assert received["config"] == {"configurable": {"thread_id": body["session_id"]}}
+
+
+# --- Chat graph ---
+
+def test_chat_graph_passes_zero_results_to_llm_instead_of_failing(
+    tavily_api, monkeypatch
+):
+    # The old TavilySearchResults returned [] for no hits. TavilySearch reports
+    # it as an error message instead; the chat graph must hand that to the LLM
+    # as an error ToolMessage rather than fail the request.
+    tavily_api.responses["obscure topic"] = {"query": "obscure topic", "results": []}
+    fake = ToolCallingFakeLLM([
+        AIMessage(
+            content="",
+            tool_calls=[{
+                "name": "tavily_search",
+                "args": {"query": "obscure topic"},
+                "id": "call-1",
+            }],
+        ),
+        AIMessage(content="I could not find anything."),
+    ])
+    monkeypatch.setattr(agent, "llm", fake)
+
+    graph = agent.build_chat_graph()
+    out = graph.invoke(
+        {"messages": [HumanMessage(content="tell me about obscure topic")]},
+        config={"configurable": {"thread_id": str(uuid.uuid4())}},
+    )
+
+    tool_message = out["messages"][2]
+    assert isinstance(tool_message, ToolMessage)
+    assert tool_message.status == "error"
+    assert "No search results found" in tool_message.content
+    assert out["messages"][-1].content == "I could not find anything."
+    assert tool_message in fake.calls[1]
+
+
+def test_tavily_tool_config():
+    tool = agent.tavily_search
+    assert isinstance(tool, TavilySearch)
+    assert tool.max_results == 3
+    assert tool.include_answer is False
+    assert tool.include_raw_content is False
+    # The chat prompt must refer to the tool by its real name.
+    assert tool.name in agent.CHAT_SYSTEM_PROMPT
 
 
 # --- Memory ---
